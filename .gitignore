@@ -1,5 +1,9 @@
 .env
 competitor-ads/
+businesses/
+.current-business
+my-business.md
+my-business.draft.md
 aida/
 dashboard.html
 *.log

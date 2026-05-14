@@ -1,6 +1,6 @@
 ---
 name: competitive-ads-extractor
-description: Extrae anuncios reales de competidores desde Meta Ad Library (Facebook + Instagram) usando Apify, descarga los videos y los analiza con Gemini 3 Flash Preview (transcripción + traducción al español + desglose escena por escena con timestamp + visual + audio + on-screen text + rol narrativo). Úsalo cuando el usuario pegue un link de Facebook (incluyendo facebook.com/<página>, facebook.com/profile.php?id=..., o cualquier formato de página de Facebook), mencione una marca/competidor, o pida "extrae ads", "analiza la publicidad de X", "qué está corriendo X", "scrapea ads", "bájame los videos", "transcríbeme los videos", "qué dicen los videos" o cualquier variante.
+description: Extrae anuncios reales de competidores desde Meta Ad Library (Facebook + Instagram) usando Apify, descarga los videos y los analiza con Gemini 3 Flash Preview (transcripción + traducción al español + desglose escena por escena con timestamp + visual + audio + on-screen text + rol narrativo). También adapta esos ads ganadores al perfil del propio negocio del usuario, generando briefs de producción escena-por-escena listos para que un editor los grabe. Úsalo cuando el usuario pegue un link de Facebook (incluyendo facebook.com/<página>, facebook.com/profile.php?id=..., o cualquier formato de página de Facebook), mencione una marca/competidor, o pida "extrae ads", "analiza la publicidad de X", "qué está corriendo X", "scrapea ads", "bájame los videos", "transcríbeme los videos", "qué dicen los videos", "adáptame los ads de X", "crea ads para mi negocio basados en X", "genérame variantes", "tropicaliza estos ads a mi marca", "haz briefs adaptados", o cualquier variante.
 ---
 
 # Competitive Ads Extractor
@@ -57,27 +57,71 @@ NO le pidas el link antes de tener las llaves validadas. NO le pidas las llaves 
 
 ---
 
-## 🎬 FLUJO COMPLETO PASO A PASO
+## 🏢 ORGANIZACIÓN: MÚLTIPLES NEGOCIOS EN UNA SOLA INSTALACIÓN
 
-### Paso 0 — Detecta dónde estás parado
+La skill soporta **múltiples negocios** del alumno (ej: "limpieza-gdl", "notion-clone", "pizzas-monterrey") en una sola carpeta. Cada negocio vive en `businesses/<slug>/` con su propio `my-business.md` y sus propios `competitor-ads/`. El negocio activo se guarda en `.current-business`.
 
-Cuando el alumno inicia conversación o pega un link, antes de hacer cualquier cosa, verifica el estado del proyecto:
+**Tú (Claude) NUNCA le pides al alumno editar archivos.** Todas las operaciones de negocio se hacen vía `scripts/businesses.py`.
+
+### Comandos de negocio que disparan acciones
+
+| Lo que dice el alumno | Subcomando |
+|---|---|
+| *"crea mi negocio: X"*, *"agrega un negocio nuevo X"* | `businesses.py create '<X>'` |
+| *"trabajemos en X"*, *"cambio a X"*, *"activa X"* | `businesses.py switch <slug>` |
+| *"lista mis negocios"*, *"qué negocios tengo"* | `businesses.py list` |
+| *"renombra X a Y"* | `businesses.py rename <X> '<Y>'` |
+| *"borra el negocio X"* (pide confirmación primero) | `businesses.py delete <slug>` |
+
+### Cómo resolver rutas en bash
+
+Antes de cualquier comando que toque archivos del negocio, **siempre** carga el negocio activo en una variable `$BIZ`:
 
 ```bash
-# ¿Existe el .env?
-test -f .env && echo "ENV_EXISTS" || echo "ENV_MISSING"
-# Si existe, ¿tiene las llaves?
-test -f .env && grep -qE "^APIFY_TOKEN=apify_api_" .env && echo "APIFY_OK" || echo "APIFY_FALTA"
-test -f .env && grep -qE "^GEMINI_API_KEY=AIza" .env && echo "GEMINI_OK" || echo "GEMINI_FALTA"
+BIZ=$(python3 scripts/businesses.py path)
+# Ej: BIZ=/Users/.../analisis-competencia-ads/businesses/limpieza-gdl
 ```
 
-**Decide el flujo según el resultado:**
+Y úsala como prefijo: `"$BIZ/competitor-ads/<slug>"`, `"$BIZ/my-business.md"`, etc.
 
-| Estado | Qué hacer |
-|---|---|
-| ENV_MISSING | Ir a **Paso 1** (guía de creación del .env) |
-| ENV_EXISTS pero alguna falta | Ir a **Paso 2** (auto-fix y validación) |
-| Ambas OK | Ir directo al **Paso 3** (pedir URL del competidor) |
+---
+
+## 🎬 FLUJO COMPLETO PASO A PASO
+
+### Paso 0 — Detecta el estado y la intención
+
+**Siempre** corre la migración primero (es idempotente — no hace nada si no hay nada que migrar). Esto convierte instalaciones viejas (`my-business.md` y `competitor-ads/` en la raíz) al nuevo esquema multi-negocio automáticamente:
+
+```bash
+python3 scripts/businesses.py migrate
+```
+
+Luego verifica el estado:
+
+```bash
+# ¿Existen las llaves?
+test -f .env && echo "ENV_EXISTS" || echo "ENV_MISSING"
+test -f .env && grep -qE "^APIFY_TOKEN=apify_api_" .env && echo "APIFY_OK" || echo "APIFY_FALTA"
+test -f .env && grep -qE "^GEMINI_API_KEY=AIza" .env && echo "GEMINI_OK" || echo "GEMINI_FALTA"
+# ¿Cuál es el negocio activo? (vacío si no hay ninguno)
+python3 scripts/businesses.py current 2>/dev/null || echo "(sin negocio activo)"
+# ¿Qué negocios existen?
+python3 scripts/businesses.py list
+```
+
+**Decide el flujo** según la intención del alumno:
+
+| Intención | Estado | Qué hacer |
+|---|---|---|
+| Cualquiera | ENV_MISSING | Ir a **Paso 1** (crear .env) |
+| Cualquiera | ENV bad | Ir a **Paso 2** (validar) |
+| *"crea negocio X"* | Llaves OK | Crear con `businesses.py create '<X>'` → ir a **Paso 4.1** (wizard) |
+| *"trabajemos en X"* / *"lista negocios"* | Llaves OK | Ejecutar `switch` / `list`, confirmar al alumno, esperar siguiente instrucción |
+| **Modo Análisis** (link de FB o *"analiza X"*) | Llaves OK + 0 negocios | Sugerir crear negocio primero (porque los datos se guardan dentro del negocio) — o si el alumno solo quiere análisis sin asignarlo a un negocio, crearle un `default` automático |
+| **Modo Análisis** | Llaves OK + ≥1 negocio activo | Ir a **Paso 3** (extraer ads del competidor) |
+| **Modo Análisis** | Llaves OK + ≥2 negocios y ninguno activo | Preguntar al alumno *"¿en qué negocio guardo este análisis?"* y hacer `switch` antes de seguir |
+| **Modo Adaptación** (*"adáptame los ads"*) | Llaves OK + negocio activo + sin `my-business.md` | Ir a **Paso 4.1** (wizard) |
+| **Modo Adaptación** | Llaves OK + negocio activo + perfil completo | Ir a **Paso 4.2** (correr adaptación) |
 
 ---
 
@@ -195,7 +239,8 @@ Sluggea el nombre de la marca a partir de la URL:
 
 ```bash
 set -a && source .env && set +a
-mkdir -p competitor-ads/<slug>
+BIZ=$(python3 scripts/businesses.py path)
+mkdir -p "$BIZ/businesses/<negocio>/competitor-ads/<slug>"
 
 curl -s -w "HTTP %{http_code} en %{time_total}s\n" \
   "https://api.apify.com/v2/acts/apify~facebook-ads-scraper/run-sync-get-dataset-items?token=$APIFY_TOKEN" \
@@ -207,7 +252,7 @@ curl -s -w "HTTP %{http_code} en %{time_total}s\n" \
     "includeAboutPage": true,
     "activeStatus": "active"
   }' \
-  -o competitor-ads/<slug>/ads_raw.json
+  -o "$BIZ/businesses/<negocio>/competitor-ads/<slug>/ads_raw.json"
 ```
 
 **IMPORTANTE:** el campo `startUrls` recibe el link de la página tal cual lo pegó el alumno. **NO lo transformes.**
@@ -215,7 +260,8 @@ curl -s -w "HTTP %{http_code} en %{time_total}s\n" \
 #### 3.2 — Si hay > 50 ads, filtrar a top long-runners
 
 ```bash
-python3 scripts/filter_top_ads.py competitor-ads/<slug> 30
+BIZ=$(python3 scripts/businesses.py path)
+python3 scripts/filter_top_ads.py "$BIZ/businesses/<negocio>/competitor-ads/<slug>" 30
 ```
 
 (Solo si la marca tiene más de 50 ads activos — si tiene menos, sáltate este paso.)
@@ -223,9 +269,11 @@ python3 scripts/filter_top_ads.py competitor-ads/<slug> 30
 #### 3.3 — Generar CSV
 
 ```bash
+BIZ=$(python3 scripts/businesses.py path)
 python3 -c "
-import json, csv
-d = json.load(open('competitor-ads/<slug>/ads_raw.json'))
+import json, csv, os
+BIZ = os.environ['BIZ']
+d = json.load(open(f'{BIZ}/businesses/<negocio>/competitor-ads/<slug>/ads_raw.json'))
 rows = []
 for ad in d:
     s = ad.get('snapshot') or {}
@@ -244,7 +292,7 @@ for ad in d:
         'copy': body.replace(chr(10),' / '),
         'videoHdUrl': (vids[0] or {}).get('videoHdUrl','') if vids else '',
     })
-with open('competitor-ads/<slug>/ads_summary.csv','w',newline='',encoding='utf-8') as f:
+with open(f'{BIZ}/businesses/<negocio>/competitor-ads/<slug>/ads_summary.csv','w',newline='',encoding='utf-8') as f:
     w = csv.DictWriter(f, fieldnames=list(rows[0].keys())); w.writeheader(); w.writerows(rows)
 print(f'CSV: {len(rows)} filas')
 "
@@ -253,26 +301,34 @@ print(f'CSV: {len(rows)} filas')
 #### 3.4 — Descargar videos + análisis con Gemini
 
 ```bash
-python3 scripts/process_all_videos.py competitor-ads/<slug>
+set -a && source .env && set +a
+export SSL_CERT_FILE=$(python3 -m certifi)
+BIZ=$(python3 scripts/businesses.py path)
+python3 scripts/process_all_videos.py "$BIZ/businesses/<negocio>/competitor-ads/<slug>"
 ```
+
+> 💡 `SSL_CERT_FILE` se exporta porque algunos Python en macOS no traen el bundle de CAs y `urllib` rompe al descargar videos de Facebook. `certifi` ya viene instalado con el venv de la skill.
 
 #### 3.5 — Clasificar audiencia (si no se hizo en 3.4)
 
 ```bash
-python3 scripts/classify_audience.py competitor-ads/<slug>
+BIZ=$(python3 scripts/businesses.py path)
+python3 scripts/classify_audience.py "$BIZ/businesses/<negocio>/competitor-ads/<slug>"
 ```
 
 #### 3.6 — Generar informes
 
 ```bash
-python3 scripts/build_analysis.py competitor-ads/<slug>
-python3 scripts/build_html.py competitor-ads/<slug>
+BIZ=$(python3 scripts/businesses.py path)
+python3 scripts/build_analysis.py "$BIZ/businesses/<negocio>/competitor-ads/<slug>"
+python3 scripts/build_html.py "$BIZ/businesses/<negocio>/competitor-ads/<slug>"
 ```
 
 #### 3.7 — Abrir el HTML automáticamente
 
 ```bash
-open competitor-ads/<slug>/analysis.html
+BIZ=$(python3 scripts/businesses.py path)
+open "$BIZ/businesses/<negocio>/competitor-ads/<slug>/analysis.html"
 ```
 
 (En Linux usar `xdg-open`, en Windows usar `start`.)
@@ -287,12 +343,117 @@ open competitor-ads/<slug>/analysis.html
 > - <insight 3>
 >
 > 📂 **Archivos generados** (ya abrí el HTML en tu navegador):
-> - [analysis.html](competitor-ads/<slug>/analysis.html) ⭐ informe visual
-> - [analysis.md](competitor-ads/<slug>/analysis.md) versión texto
-> - [ads_summary.csv](competitor-ads/<slug>/ads_summary.csv) tabla Excel
-> - [videos/](competitor-ads/<slug>/videos/) los .mp4 descargados
+> - [analysis.html](businesses/<negocio>/competitor-ads/<slug>/analysis.html) ⭐ informe visual
+> - [analysis.md](businesses/<negocio>/competitor-ads/<slug>/analysis.md) versión texto
+> - [ads_summary.csv](businesses/<negocio>/competitor-ads/<slug>/ads_summary.csv) tabla Excel
+> - [videos/](businesses/<negocio>/competitor-ads/<slug>/videos/) los .mp4 descargados
 >
 > ¿Quieres analizar otro competidor o comparar varios con un dashboard?
+
+---
+
+### Paso 4 — Modo Adaptación: convertir ads del competidor en briefs para TU negocio
+
+Este modo se dispara cuando el alumno dice cosas como *"adáptame los ads de X"*, *"crea ads para mi negocio basados en X"*, *"genérame variantes"*, *"tropicaliza estos ads a mi marca"*, *"haz briefs adaptados"*.
+
+**Requisitos previos:**
+- Llaves validadas (Paso 2).
+- El competidor X ya está analizado en `businesses/<negocio>/competitor-ads/<slug>/` con `video_analyses.json` (si no, primero corre el Paso 3 para ese competidor).
+- Existe `my-business.md` con el perfil del propio negocio del alumno (si no, ve a 4.1 primero).
+
+---
+
+#### Paso 4.1 — Wizard del perfil de negocio (solo si `my-business.md` NO existe)
+
+**Pregúntale al alumno PRIMERO** si quiere autocompletado mágico o entrevista manual:
+
+> 👋 Para adaptar los ads a TU negocio necesito conocerte. Tengo dos formas:
+>
+> **A) 🪄 Autocompletado mágico** — Pásame el link de tu propia página de Facebook. Scrapeo tu About + tus ads (si tienes) y armo un borrador. Tú solo revisas y corriges.
+>
+> **B) ✍️ Entrevista corta** — Te hago 7 preguntas en el chat (2-3 minutos). Cero esfuerzo técnico.
+>
+> ¿Cuál prefieres?
+
+##### 4.1.A — Auto-fill con scraping (si eligió A)
+
+Cuando te pase el link de SU página:
+
+```bash
+set -a && source .env && set +a
+export SSL_CERT_FILE=$(python3 -m certifi)
+python3 scripts/scrape_my_business.py "<URL de SU página de Facebook>"
+```
+
+(El script escribe en `businesses/<activo>/my-business.draft.md` automáticamente — no necesitas pasarle ruta.)
+
+Esto genera el borrador. **LÉELO**, identifica qué campos quedaron como `pendiente` o como `No deducible`, y haz al alumno SOLO las preguntas que falten (típicamente: USP real, restricciones, tono específico, canal exacto).
+
+Cuando tengas todas las respuestas, **edita el draft** con las respuestas del alumno y renómbralo:
+```bash
+BIZ=$(python3 scripts/businesses.py path)
+mv "$BIZ/my-business.draft.md" "$BIZ/my-business.md"
+```
+
+##### 4.1.B — Entrevista conversacional (si eligió B, o como fallback)
+
+Hazle estas preguntas **una por una** (no las dispares todas de golpe). Espera respuesta antes de la siguiente. Si una respuesta es vaga, repregunta con un ejemplo.
+
+| # | Pregunta | Si responde vago, ejemplo de repregunta |
+|---|---|---|
+| 1 | ¿Qué vendes? (una sola línea) | *"¿Es producto físico, servicio, software, curso? ¿Y la categoría — ej. 'servicio de limpieza de muebles a domicilio'?"* |
+| 2 | ¿Quién es tu cliente ideal? (edad, ubicación, dolor concreto) | *"Imagínate UN cliente real que ya te compró. ¿Cuántos años tiene? ¿Dónde vive? ¿Qué problema tenía cuando te contactó?"* |
+| 3 | ¿Cuál es tu diferencial real vs la competencia? | *"Si un cliente te pregunta '¿por qué tú y no ellos?' — ¿qué le respondes?"* |
+| 4 | ¿Cuál es el tono de tu marca? (casual / formal / agresivo / educativo / cercano / aspiracional) | *"Cuando le hablas a un cliente, ¿le hablas como amigo, como experto, como vendedor agresivo, como profesor?"* |
+| 5 | ¿Cuál es tu oferta actual? (descuento, garantía, regalo, freebie) | *"¿Tienes algún gancho ahora mismo — cotización gratis, descuento por primera vez, garantía de devolución?"* |
+| 6 | ¿Hay algo que NO puedas o no quieras decir en los ads? (claims legales, precios que no quieres revelar, comparaciones prohibidas) | *"¿Algún tema delicado o legal que evitas? ¿Mencionas precios en ads o prefieres que pregunten?"* |
+| 7 | ¿A dónde quieres que llegue el lead? (WhatsApp, landing, IG DM, llamada) | *"Cuando alguien ve tu ad y le interesa, ¿por dónde te contacta? Dame el número/link exacto."* |
+
+Cuando tengas las 7 respuestas, **escribe el perfil en `businesses/<activo>/my-business.md`** con este formato (mismo template que `my-business.example.md`). Para encontrar la ruta exacta:
+
+```bash
+python3 scripts/businesses.py path my-business.md
+```
+
+Confírmale al alumno:
+
+> ✅ Listo, ya tengo tu perfil guardado para el negocio **<slug>**. Cuando quieras actualizar algo (oferta nueva, cambio de canal), solo dímelo en el chat — yo edito el archivo, tú no tienes que tocarlo.
+
+---
+
+#### Paso 4.2 — Correr la adaptación
+
+Cuando ya existe `my-business.md` y un competidor analizado, ejecuta:
+
+```bash
+set -a && source .env && set +a
+export SSL_CERT_FILE=$(python3 -m certifi)
+BIZ=$(python3 scripts/businesses.py path)
+python3 scripts/adapt_ads.py "$BIZ/competitor-ads/<slug>"
+```
+
+(El script auto-resuelve `--profile` desde `.current-business`; no necesitas pasarlo.)
+
+Por defecto: adapta los TOP 5 long-runners (o todos si tiene ≤ 5). Si el alumno pide otra cantidad: `--top N`. Para forzar todos: `--all`.
+
+Luego **regenera `analysis.html`** para que los briefs se integren como una 4ª pestaña ("🎬 Brief adaptado") en cada ad, junto a Overview / Escenas / Transcripción:
+
+```bash
+python3 scripts/build_html.py "$BIZ/competitor-ads/<slug>"
+open "$BIZ/competitor-ads/<slug>/analysis.html"
+```
+
+#### Paso 4.3 — Resumir al alumno
+
+> 🎯 **Listo. Generé N briefs adaptados a tu negocio** basados en los ads ganadores de **<competidor>**.
+>
+> Cada brief incluye: hook escena-por-escena, copy del feed, CTA verbal, notas de producción y variantes A/B para que pruebes.
+>
+> 📂 **Archivos:**
+> - [analysis.html](businesses/<negocio>/competitor-ads/<slug>/analysis.html) ⭐ dashboard con pestaña **Brief adaptado** en cada ad
+> - `adapted_briefs/<ad_id>.md` — el brief en archivo suelto (útil para compartir con tu editor por Slack/email)
+>
+> ¿Quieres que adapte ads de OTRO competidor, o que regenere algún brief con ajustes (tono más agresivo, otro CTA, etc.)?
 
 ---
 
@@ -415,3 +576,19 @@ El script `scripts/process_all_videos.py` ya hace todo el flujo:
 Si `.env` ya tiene ambas llaves válidas, **NO repitas el onboarding**. Saluda corto y arranca:
 
 > 👋 ¡Hola de nuevo! Detecté tus llaves, voy a analizar **<marca>**...
+
+Si además ya existe `my-business.md` y el alumno pide adaptación: saluda y arranca el Paso 4.2 directamente sin repetir el wizard.
+
+---
+
+## 🎯 Modo Adaptación — qué SÍ y qué NO hace
+
+**SÍ:**
+- Genera briefs de PRODUCCIÓN escena-por-escena (hook, copy del feed, CTA, notas para editor, variantes A/B).
+- Respeta restricciones declaradas en `my-business.md` y avisa en `warnings` si el ad original las viola.
+- Mantiene la estructura narrativa del ad ganador (es lo que está convirtiendo) pero sustituye producto, ICP, oferta y CTA.
+
+**NO:**
+- NO genera el video con IA (la calidad actual no vale la pena para servicios locales).
+- NO inventa datos de tu negocio que no estén en `my-business.md`.
+- NO copia textualmente el copy del competidor (lo tropicaliza a tu tono y oferta).

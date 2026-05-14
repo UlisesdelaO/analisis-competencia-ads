@@ -2,7 +2,7 @@
 """Genera analysis.html con UI master-detail (sidebar + detail pane).
 Uso: python3 scripts/build_html.py <carpeta_competidor>
 """
-import sys, json, html
+import sys, json, html, re
 from pathlib import Path
 from collections import Counter
 
@@ -31,10 +31,66 @@ def purpose_color(p):
     return PURPOSE_COLORS.get((p or "").strip().lower().split("/")[0].strip(), "#64748b")
 
 
+def _md_inline(s: str) -> str:
+    s = html.escape(s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+    s = re.sub(r"_([^_]+)_", r"<em>\1</em>", s)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    return s
+
+
+def md_to_html(md: str) -> str:
+    """Render minimalista de markdown a HTML para los briefs adaptados."""
+    out, in_quote, in_list = [], False, False
+    for line in md.splitlines():
+        s = line.rstrip()
+        if s.startswith("# "):
+            if in_list: out.append("</ul>"); in_list = False
+            if in_quote: out.append("</blockquote>"); in_quote = False
+            out.append(f"<h1>{html.escape(s[2:].strip())}</h1>")
+        elif s.startswith("## "):
+            if in_list: out.append("</ul>"); in_list = False
+            if in_quote: out.append("</blockquote>"); in_quote = False
+            out.append(f"<h2>{html.escape(s[3:].strip())}</h2>")
+        elif s.startswith("### "):
+            if in_list: out.append("</ul>"); in_list = False
+            if in_quote: out.append("</blockquote>"); in_quote = False
+            out.append(f"<h3>{_md_inline(s[4:].strip())}</h3>")
+        elif s.startswith("> "):
+            if in_list: out.append("</ul>"); in_list = False
+            if not in_quote: out.append("<blockquote>"); in_quote = True
+            out.append(_md_inline(s[2:].strip()) + "<br>")
+        elif s.startswith("- "):
+            if in_quote: out.append("</blockquote>"); in_quote = False
+            if not in_list: out.append("<ul>"); in_list = True
+            out.append(f"<li>{_md_inline(s[2:].strip())}</li>")
+        elif s.strip() == "---":
+            if in_list: out.append("</ul>"); in_list = False
+            if in_quote: out.append("</blockquote>"); in_quote = False
+            out.append("<hr>")
+        elif not s.strip():
+            if in_list: out.append("</ul>"); in_list = False
+            if in_quote: out.append("</blockquote>"); in_quote = False
+        else:
+            if in_list: out.append("</ul>"); in_list = False
+            if in_quote:
+                out.append(_md_inline(s) + "<br>")
+            else:
+                out.append(f"<p>{_md_inline(s)}</p>")
+    if in_list: out.append("</ul>")
+    if in_quote: out.append("</blockquote>")
+    return "\n".join(out)
+
+
 def build(folder: Path):
     raw = json.load(open(folder / "ads_raw.json"))
     vids = json.load(open(folder / "video_analyses.json"))
     page_name = (raw[0].get("snapshot") or {}).get("pageName") or folder.name
+
+    briefs_dir = folder / "adapted_briefs"
+    has_any_brief = briefs_dir.exists() and any(
+        p.name != "index.md" for p in briefs_dir.glob("*.md")
+    )
 
     # Aggregates
     formats = Counter((ad.get("snapshot") or {}).get("displayFormat") or "?" for ad in raw)
@@ -78,6 +134,8 @@ def build(folder: Path):
     }
     for entry in vids_sorted:
         a = entry["analysis"]
+        brief_path = briefs_dir / f"{entry['ad_id']}.md"
+        brief_html = md_to_html(brief_path.read_text(encoding="utf-8")) if brief_path.exists() else None
         payload["videos"].append({
             "ad_id": entry["ad_id"],
             "title": entry.get("title") or "(sin título)",
@@ -95,7 +153,9 @@ def build(folder: Path):
             "key_visuals": a.get("key_visual_elements") or [],
             "audience": a.get("audience") or {},
             "scenes": a.get("scenes_breakdown") or [],
+            "brief_html": brief_html,
         })
+    payload["meta"]["has_any_brief"] = has_any_brief
 
     # CSS
     css = """
@@ -181,6 +241,28 @@ html,body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkM
 .tab.active .tab-count{background:rgba(167,139,250,.2);color:var(--accent)}
 .tab-panel{display:none;padding:18px 0}
 .tab-panel.active{display:block}
+.tab-brief{position:relative}
+.tab-brief .tab-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent3);margin-left:6px;vertical-align:middle;box-shadow:0 0 0 2px rgba(52,211,153,.2)}
+
+/* BRIEF TAB */
+.brief-pane{padding:4px 4px 24px;color:var(--txt);line-height:1.6}
+.brief-pane h1{font-size:20px;font-weight:700;margin:4px 0 14px;color:var(--txt)}
+.brief-pane h2{font-size:15px;font-weight:700;margin:22px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--border);color:var(--accent)}
+.brief-pane h3{font-size:13px;font-weight:700;margin:16px 0 6px;color:var(--accent2)}
+.brief-pane p{font-size:13.5px;color:var(--txt);margin:6px 0}
+.brief-pane ul{padding-left:22px;margin:6px 0}
+.brief-pane li{font-size:13px;margin:3px 0;color:var(--txt)}
+.brief-pane blockquote{background:var(--bg2);border-left:3px solid var(--accent);padding:10px 14px;margin:10px 0;border-radius:0 6px 6px 0;font-size:13px;color:var(--txt)}
+.brief-pane code{background:var(--bg3);padding:2px 6px;border-radius:4px;font-size:12px;color:var(--accent3);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.brief-pane strong{color:var(--txt);font-weight:700}
+.brief-pane em{color:var(--txt2);font-style:italic}
+.brief-pane hr{border:0;border-top:1px solid var(--border);margin:20px 0}
+.brief-empty{text-align:center;padding:50px 30px;color:var(--txt2)}
+.brief-empty-icon{font-size:42px;margin-bottom:14px;opacity:.6}
+.brief-empty h3{font-size:15px;color:var(--txt);margin-bottom:10px;font-weight:600}
+.brief-empty p{font-size:13px;max-width:520px;margin:0 auto 12px;color:var(--txt2);line-height:1.6}
+.brief-empty pre{display:inline-block;background:var(--bg2);border:1px solid var(--border);padding:10px 16px;border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;color:var(--accent2);margin:8px 0 14px}
+.brief-empty-note{font-size:12px;color:var(--txt3);max-width:520px;margin:0 auto}
 
 /* OVERVIEW TAB */
 .hook-card{background:linear-gradient(135deg,rgba(167,139,250,.08),rgba(34,211,238,.05));border:1px solid rgba(167,139,250,.3);border-radius:12px;padding:16px}
@@ -330,10 +412,12 @@ function renderDetail() {
           <div class="tab active" data-tab="overview">Overview</div>
           <div class="tab" data-tab="scenes">Escenas <span class="tab-count">${(v.scenes||[]).length}</span></div>
           <div class="tab" data-tab="transcript">Transcripción</div>
+          <div class="tab tab-brief" data-tab="brief">${v.brief_html ? "🎬 Brief adaptado" : "Brief adaptado"}${v.brief_html ? '<span class="tab-dot"></span>' : ''}</div>
         </div>
         <div class="tab-panel active" data-panel="overview">${renderOverviewTab(v, aud)}</div>
         <div class="tab-panel" data-panel="scenes">${renderScenesTab(v)}</div>
         <div class="tab-panel" data-panel="transcript">${renderTranscriptTab(v)}</div>
+        <div class="tab-panel" data-panel="brief">${renderBriefTab(v)}</div>
       </div>
     </div>
   </div>`;
@@ -400,6 +484,20 @@ function renderScenesTab(v) {
   }).join("");
 
   return `<div class="scenes-timeline" id="timeline">${timeline}</div>${sceneRows}`;
+}
+
+function renderBriefTab(v) {
+  if (v.brief_html) {
+    return `<div class="brief-pane">${v.brief_html}</div>`;
+  }
+  const pageName = DATA.meta.page_name;
+  return `<div class="brief-empty">
+    <div class="brief-empty-icon">🎬</div>
+    <h3>Aún no hay brief adaptado para este ad</h3>
+    <p>Para generar un brief adaptado a tu negocio que tropicalice este creativo a tu marca, ICP, oferta y tono, dile a Claude en el chat:</p>
+    <pre>adáptame los ads de ${pageName} a mi negocio</pre>
+    <p class="brief-empty-note">Si todavía no tienes tu perfil de negocio configurado, Claude te entrevistará primero (2 minutos) o puede autocompletarlo desde tu propia página de Facebook.</p>
+  </div>`;
 }
 
 function renderTranscriptTab(v) {

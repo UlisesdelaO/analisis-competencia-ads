@@ -4,6 +4,11 @@ Espía los anuncios que tu competidor está corriendo en **Facebook e Instagram*
 
 **Tú solo pegas el link de Facebook del competidor. Claude hace todo lo demás.**
 
+> 🌐 **¿Prefieres usarlo sin terminal?** Existe una versión web app con
+> el mismo pipeline, UI visual, integración con Asana, y generación de
+> briefs de producción listos para producción. Mismo motor (Apify + Gemini),
+> diferente interfaz. Pregúntale al autor por acceso.
+
 ---
 
 ## ⚠️ ¿Para qué sirve y para qué no?

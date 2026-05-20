@@ -11,3 +11,6 @@ dashboard.html
 .claude/scheduled_tasks.lock
 .claude/plans/
 .gitignore.tmp
+__pycache__/
+*.pyc
+supabase/
